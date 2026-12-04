@@ -1,0 +1,22 @@
+# HADES's words for a screen reader (fm1-reader): the text on the screen <TAB> what to say.
+# url: https://OWNER.github.io/REPO/words/
+HADES	hades
+FEEDBK	feedback
+ACC/SLD	accent and slide
+TRANSP	transpose
+FM DEC	FM decay
+RATCH	ratchet
+R.TAIL	rumble tail
+R.TONE	rumble tone
+PHRYG DOM	phrygian dominant
+HARM MIN	harmonic minor
+DLY FB	delay feedback
+DLY SEND	delay send
+DJ FILT	DJ filter
+HAT DEC	hat decay
+PERC PIT	perc pitch
+STAB CUT	stab cutoff
+STAB DET	stab detune
+MIN7	minor seventh
+MIN9	minor ninth
+S&H	sample and hold

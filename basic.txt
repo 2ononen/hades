@@ -1,0 +1,89 @@
+# HADES in the host simulator:
+#   tools/build.py hades --host
+#   hades/build/host/hades_host hades/tests/basic.txt hades/build/host
+# Boot: stopped, STYX, the PERFORM page
+wait 500
+expect slot 0
+expect play 0
+expect page 0
+expect mode 0
+# PLAY: the arrangement starts at its intro
+tap PLAY
+expect play 1
+wav styx.wav
+wait 9000
+shot boot.png
+wavstop
+expect peak_db_min -30
+# PERFORM: a mute (white key 4: the clap), a solo (black key 6: the acid), a roll held (white key 11: 1/16)
+tapkey w3 100
+expect mute 8
+tapkey w3 100
+expect mute 0
+tapkey b5 100
+expect solo 32
+tapkey b5 100
+expect solo 0
+key w10 down 100
+wait 50
+expect perf 4
+wait 800
+key w10 up
+wait 50
+expect perf 0
+# STEP: the perc's steps, one toggled; a step held and edited
+tap SEQ
+expect page 1
+expect mode 1
+tapkey b4 100
+expect track 4
+key w6 down 100
+turn K2 1
+turn K4 2
+wait 300
+shot step.png
+key w6 up
+# the pages
+tap EDIT
+expect page 2
+tap EDIT
+expect page 3
+tap ENV
+expect page 4
+tap LFO
+expect page 5
+tap FX
+expect page 7
+tap FX
+tap FX
+expect page 9
+wait 2000
+shot pump.png
+tap GLO
+expect page 11
+turn SELECT 2
+expect tempo 132
+tap GLO
+tap GLO
+expect page 13
+# KEYS: the acid, played
+turn ALGO 1
+expect track 5
+tap ARP
+expect mode 2
+tapkey w4 110
+tapkey w5 100
+# the next song: cued, then mixed into
+turn PRESET 24
+expect cue 24
+tap SEL
+expect load 3
+wait 60000
+expect slot 24
+shot mixed.png
+# INIT: stopped, a blank song
+tap PLAY
+expect play 0
+turn PRESET 16
+expect slot 40
+expect steps0 0

@@ -1,0 +1,19 @@
+# HADES's build settings (fm1-base tools/build.py)
+name = "HADES"
+id_prefix = "FM-1_19"          # package identity: dev FM-1_1900, releases FM-1_19XXYYZZ (EMPYREAN 17, DIONYSUS 18)
+usb_manufacturer = "HADES"
+usb_product = "HADES FM-1"
+o2 = ["dsp/hades_dsp.c", "dsp/hades_gen.c"]   # the sound engine and the generators at -O2, units of their own
+words = "words.tsv"
+ble = false                    # no Bluetooth: its RAM and CPU go to the delay, the roll and the reverb
+# the site and firmware.json
+tagline = "a dark techno performance groovebox"
+licence = "MPL-2.0"
+repo = "https://github.com/OWNER/REPO"                    # filled in by the GitHub workflow
+site = "https://OWNER.github.io/REPO/"                     # filled in by the GitHub workflow
+install = "https://OWNER.github.io/REPO/install/"         # filled in by the GitHub workflow
+screenshot = "docs/img/screen.png"                        # the workflow makes it in the simulator
+credits = "Built on fm1-base and felucca-bsp."
+author = "Axo"
+description = "A standalone dark techno groovebox for playing whole sets: eight tracks (a kick with its own rumble, bass, hats, clap / snare, FM metal perc, a 303-style acid, dub chord stabs, FX), step sequencing and live recording, generators for rumble, hypnotic, industrial and acid techno, an auto-arranger with builds, peaks and breaks, DJ-style mixes between songs, a set mode, rolls, tape stop, risers, throws, sidechain pump, dub delay, reverb and a DJ filter. 40 presets and 16 user songs."
+tags = ["groovebox", "drum-machine", "sequencer", "arranger", "generative"]
