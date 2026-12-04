@@ -1,0 +1,144 @@
+# HADES: build the firmware and publish its install page (GitHub Pages) on every push to main.
+# The page: https://OWNER.github.io/REPO/install/  (Chrome or Edge, the FM-1 on USB, press Install)
+# Settings > Pages > Source: "GitHub Actions" once, before the first run.
+name: build and publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERSION: 0.1.${{ github.run_number }}
+    steps:
+      - name: 1 Get HADES
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1, as fm1-base pins it
+        with:
+          path: app
+
+      - name: 2 Get fm1-base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1, as fm1-base pins it
+        with:
+          repository: charlesvestal/fm1-base
+          path: fm1-base
+          submodules: recursive
+
+      - name: 3 Put the files in their folders
+        working-directory: fm1-base
+        run: |
+          set -x
+          mkdir -p hades
+          cp -R ../app/. hades/
+          rm -rf hades/.git hades/.github hades/github
+          cd hades
+          mkdir -p dsp docs/img tests
+          for f in hades_dsp.c hades_dsp.h hades_gen.c; do if [ -f "$f" ]; then mv "$f" dsp/; fi; done
+          if [ -f MANUAL.md ]; then mv MANUAL.md docs/; fi
+          if [ -f screen.png ]; then mv screen.png docs/img/; fi
+          if [ -f basic.txt ]; then mv basic.txt tests/; fi
+          # the site's front page: landing.md if you uploaded one, else this
+          mkdir -p site
+          if [ -f landing.md ]; then mv landing.md site/; fi
+          if [ ! -f site/landing.md ]; then
+          cat > site/landing.md <<'MD'
+          # HADES
+
+          HADES turns the M-VAVE FM-1 into a standalone dark techno groovebox for playing whole sets. Eight tracks (a kick
+          with its own rumble, bass, hats, clap and snare, FM perc and metal, a 303-style acid, dub chord stabs, FX) run
+          from step sequences that its generators write in the rumble, hypnotic, industrial and acid styles. An arranger
+          builds, peaks and breaks them, songs mix into each other as a DJ would, and SET mode plays a whole night by
+          itself. Mute, solo, roll, stop the tape, sweep, rise and throw from the keys.
+
+          This is version {{VERSION}}. You install it at your own risk, and the installer can put M-VAVE's own firmware back.
+
+          - [Try it in the browser](emu/). It runs the same code as the FM-1, with sound.
+          - [Install](install/) it from Chrome or Edge, with the FM-1 connected by USB.
+          - The [Manual](manual/) explains every page, key and control.
+          - [Download {{PKG}}](firmware/{{PKG}}) for the command-line installer: `python3 tools/fm1_install.py {{PKG}}`.
+
+          Built on fm1-base and felucca-bsp. M-VAVE and FM-1 are trademarks of their owners; HADES is not affiliated with M-VAVE.
+          MD
+          fi
+          OWNER="${{ github.repository_owner }}"; REPO="${{ github.event.repository.name }}"
+          sed -i "s#OWNER/REPO#$OWNER/$REPO#; s#OWNER.github.io/REPO#$OWNER.github.io/$REPO#g" fm1.toml words.tsv
+          find . -type f | sort
+          cat fm1.toml
+
+      - name: 4 Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d   # v10.4.0, as fm1-base pins it
+
+      - name: 5 Python packages
+        working-directory: fm1-base
+        run: uv sync --frozen
+
+      - name: 6a Toolchain cache (downloaded once, then kept)
+        uses: actions/cache@v4
+        with:
+          path: fm1-base/.toolchain
+          key: toolchain-${{ runner.os }}-${{ hashFiles('fm1-base/tools/toolchain.lock') }}
+
+      - name: 6 JieLi toolchain and SDK files, tried up to 5 times since the SDK server can time out
+        working-directory: fm1-base
+        run: |
+          for i in 1 2 3 4 5; do
+            if tools/setup_toolchain.sh --only jieli,ac79-sdk,node,fm1-reader; then exit 0; fi
+            echo "attempt $i failed; waiting $((i * 20)) s"
+            rm -rf .toolchain/ac79-sdk
+            sleep $((i * 20))
+          done
+          exit 1
+
+      - name: 7 Build the firmware
+        working-directory: fm1-base
+        run: .venv/bin/python tools/build.py hades --release "$VERSION"
+
+      - name: 8 Keep the firmware file
+        uses: actions/upload-artifact@v4
+        with:
+          name: hades-${{ env.VERSION }}
+          path: fm1-base/hades/build/hades-${{ env.VERSION }}.fwsc
+
+      - name: 9 Emscripten (for the browser emulator the site needs)
+        uses: mymindstorm/setup-emsdk@v14
+
+      - name: 10 Screenshot in the simulator (optional)
+        working-directory: fm1-base
+        continue-on-error: true
+        run: |
+          .venv/bin/python tools/build.py hades --host
+          hades/build/host/hades_host hades/tests/basic.txt hades/build/host
+          cp hades/build/host/boot.png hades/docs/img/screen.png
+
+      - name: 11 Browser emulator and install page
+        working-directory: fm1-base
+        run: |
+          .venv/bin/python tools/build.py hades --web --release "$VERSION"
+          .venv/bin/python tools/make_site.py hades "hades/build/hades-$VERSION.fwsc" "$VERSION" hades/build/site
+
+      - name: 12 Hand the site to Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: fm1-base/hades/build/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
