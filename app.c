@@ -865,13 +865,6 @@ static uint16_t rgbb(const uint8_t *c, float b)
 }
 static uint16_t neon(uint32_t i, float b) { return rgbb(STYLE_RGB[dn_song.style % NSTYLE][i & 1u], b); }
 static uint16_t tcol(uint32_t t, float b) { return rgbb(TRK_RGB[t % NTRK], b); }
-static uint16_t mix_col(uint16_t a, uint16_t b, float t)
-{
-    int32_t ra = a >> 11, ga = a >> 5 & 63, ba = a & 31, rb = b >> 11, gb = b >> 5 & 63, bb = b & 31;
-    t = fm_clampf(t, 0.0f, 1.0f);
-    return (uint16_t)((uint32_t)(ra + (int32_t)((float)(rb - ra) * t)) << 11 |
-                      (uint32_t)(ga + (int32_t)((float)(gb - ga) * t)) << 5 | (uint32_t)(ba + (int32_t)((float)(bb - ba) * t)));
-}
 static float cos_turns(float ph) { return fm_sin_turns(ph + 0.25f); }
 
 /* =================================================================== the header === */
@@ -952,9 +945,49 @@ static void draw_head(void)
 #define SC_H 120
 static struct {
     uint32_t ring_at[8], ring_n, kick_seen, trig_seen[NTRK], flash_at[NTRK];
-    float rot, spin, last_t, zt, pump_h[120], rum_h[120];
-    uint32_t pump_w, pump_t;
+    float rot, spin, last_t, zt, pump_h[120], rum_h[120], rz;
+    uint32_t pump_w, pump_t, rng, rid_n;
+    int8_t rid[16][61];                        /* PERFORM's ridges: the newest far away, each 61 heights across */
 } sc;
+
+static uint32_t sc_rnd(void)
+{
+    uint32_t x = sc.rng ? sc.rng : 0x2545F491u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return sc.rng = x;
+}
+/* a new ridge, far away: the sound as it is now drawn across. A hump in the middle (louder with the rumble and the
+ * kick), rough with noise, and a spike where each track has just hit (its place across the screen) */
+static void ridge_new(uint32_t now)
+{
+    int8_t *r = sc.rid[sc.rid_n++ & 15u];
+    float lvl = dsp_ctl.play ? 0.18f + fm_minf(dsp_viz.rumble * 3.0f, 1.0f) * 0.55f + dsp_viz.kick * 0.25f : 0.05f;
+    float knot[17], spike[61];
+    uint32_t i, t;
+    for (i = 0; i < 17u; i++)
+        knot[i] = (float)(sc_rnd() >> 8) * (1.0f / 16777216.0f);
+    for (i = 0; i < 61u; i++)
+        spike[i] = 0.0f;
+    for (t = 1; t < NTRK; t++)                 /* the tracks just hit: a sharp peak at their place */
+        if (now - sc.flash_at[t] < 140u && dsp_ctl.play) {
+            int32_t c = 8 + (int32_t)t * 6 + (int32_t)(sc_rnd() % 5u) - 2, k;
+            float h = 0.35f + 0.4f * (float)(sc_rnd() >> 24) * (1.0f / 256.0f);
+            for (k = -2; k <= 2; k++)
+                if (c + k >= 0 && c + k < 61)
+                    spike[c + k] = fm_maxf(spike[c + k], h * (k == 0 ? 1.0f : k == -1 || k == 1 ? 0.55f : 0.2f));
+        }
+    for (i = 0; i < 61u; i++) {
+        float u = ((float)i - 30.0f) * (1.0f / 30.0f), env = 1.0f - u * u, f = (float)i * 0.25f, n;
+        uint32_t k = (uint32_t)f;
+        env = env * env;
+        n = knot[k] + (knot[k + 1u < 17u ? k + 1u : k] - knot[k]) * (f - (float)k);
+        n = n * 0.75f + 0.25f * (float)(sc_rnd() >> 24) * (1.0f / 256.0f);
+        r[i] = (int8_t)(fm_clampf((n * env * lvl * (0.6f + 0.6f * env) + spike[i] * (0.3f + 0.7f * env) * lvl * 1.6f) * 127.0f,
+                                  0.0f, 127.0f));
+    }
+}
 
 static void scene_tick(uint32_t now)           /* once for both strips: the rings, the spin */
 {
@@ -976,9 +1009,14 @@ static void scene_tick(uint32_t now)           /* once for both strips: the ring
     sc.rot += dt * 0.06f * sc.spin;
     if (sc.rot > 1.0f)
         sc.rot -= 1.0f;
-    sc.zt += dt * 0.55f * sc.spin;             /* the corridor: about a frame a beat */
+    sc.zt += dt * 0.55f * sc.spin;
     if (sc.zt > 1.0f)
         sc.zt -= 1.0f;
+    sc.rz += dt * 4.0f * sc.spin;              /* the ridges: about two a beat, coming at you */
+    if (sc.rz >= 1.0f) {
+        sc.rz -= (float)(int32_t)sc.rz;
+        ridge_new(now);
+    }
     if (now - sc.pump_t >= 33u) {
         sc.pump_t = now;
         sc.rum_h[sc.pump_w % 120u] = fm_minf(dsp_viz.rumble * 2.5f, 1.0f);
@@ -1000,76 +1038,190 @@ static void draw_poly(int32_t cx, int32_t cy, float r, float sq, uint16_t c, uin
     }
 }
 
-/* PERFORM: the pit. A warehouse corridor running at you with the tempo; every kick sends a frame of light out of the
- * dark; the rumble shakes it and writes itself along the floor like a seismograph; the tracks' lasers sweep from the
- * ceiling as they hit; a roll strobes, a riser pulls the light into the middle, a tape stop stalls it all */
-static void frame_rect(int32_t cx, int32_t cy, float s, uint16_t c)
+/* ---- painting: pixels read and blended, not only set. The canvas holds the panel's byte order (swap16 both ways);
+ * every helper keeps to the strip being drawn (cv_oy, cv_h), so the scene's two strips paint the same picture ---- */
+static inline uint16_t fx_mix(uint16_t a, uint16_t b, int32_t t)          /* a -> b, t 0..256 */
 {
-    int32_t w = (int32_t)(120.0f * s), h = (int32_t)(56.0f * s);
-    cv_line(cx - w, cy - h, cx + w, cy - h, c);
-    cv_line(cx - w, cy + h, cx + w, cy + h, c);
-    cv_line(cx - w, cy - h, cx - w, cy + h, c);
-    cv_line(cx + w, cy - h, cx + w, cy + h, c);
+    int32_t ar = a >> 11, ag = (a >> 5) & 63, ab = a & 31, br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+    t = t < 0 ? 0 : t > 256 ? 256 : t;
+    return (uint16_t)(((ar + (((br - ar) * t) >> 8)) << 11) | ((ag + (((bg - ag) * t) >> 8)) << 5) |
+                      (ab + (((bb - ab) * t) >> 8)));
 }
+static inline uint16_t fx_add565(uint16_t a, uint16_t b, int32_t t)       /* a + b x t / 256, held at white */
+{
+    int32_t r = (a >> 11) + (((b >> 11) * t) >> 8), g = ((a >> 5) & 63) + ((((b >> 5) & 63) * t) >> 8);
+    int32_t bl = (a & 31) + (((b & 31) * t) >> 8);
+    return (uint16_t)((r > 31 ? 31 : r) << 11 | (g > 63 ? 63 : g) << 5 | (bl > 31 ? 31 : bl));
+}
+static inline uint16_t *fx_at(int32_t x, int32_t y)                      /* the pixel, or 0 off this strip */
+{
+    y += cv_oy;
+    if ((uint32_t)x >= cv_w || (uint32_t)y >= cv_h)
+        return 0;
+    return &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
+}
+static inline void fx_add(int32_t x, int32_t y, uint16_t c, int32_t t)   /* light added */
+{
+    uint16_t *p = fx_at(x, y);
+    if (p && t > 0)
+        *p = swap16(fx_add565(swap16(*p), c, t));
+}
+static inline void fx_blend(int32_t x, int32_t y, uint16_t c, int32_t t) /* paint laid over */
+{
+    uint16_t *p = fx_at(x, y);
+    if (p)
+        *p = swap16(fx_mix(swap16(*p), c, t));
+}
+static inline int fx_rows(int32_t y0, int32_t y1)                        /* do rows y0 .. y1 touch this strip? */
+{
+    return y1 + cv_oy >= 0 && y0 + cv_oy < (int32_t)cv_h;
+}
+/* a soft round glow, added: a (0..256) at the heart, nothing at r */
+__attribute__((unused)) static void fx_glow(int32_t cx, int32_t cy, int32_t r, uint16_t c, int32_t a)
+{
+    int32_t x, y, r2, inv;
+    if (r < 1 || a <= 0 || !fx_rows(cy - r, cy + r))
+        return;
+    r2 = r * r;
+    inv = 65536 / r2;
+    for (y = cy - r; y <= cy + r; y++) {
+        int32_t dy2 = (y - cy) * (y - cy);
+        if (!fx_rows(y, y))
+            continue;
+        for (x = cx - r; x <= cx + r; x++) {
+            int32_t d2 = (x - cx) * (x - cx) + dy2;
+            if (d2 < r2) {
+                int32_t f = ((r2 - d2) * inv) >> 8;                   /* 0..256 */
+                fx_add(x, y, c, (a * ((f * f) >> 8)) >> 8);
+            }
+        }
+    }
+}
+/* a solid disc, its edge smoothed */
+__attribute__((unused)) static void fx_disc(int32_t cx, int32_t cy, int32_t r, uint16_t c)
+{
+    int32_t x, y, r2 = r * r, ro = (r + 1) * (r + 1);
+    if (r < 1 || !fx_rows(cy - r - 1, cy + r + 1))
+        return;
+    for (y = cy - r - 1; y <= cy + r + 1; y++)
+        for (x = cx - r - 1; x <= cx + r + 1; x++) {
+            int32_t d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+            if (d2 <= r2)
+                fx_blend(x, y, c, 256);
+            else if (d2 < ro)
+                fx_blend(x, y, c, 256 - (d2 - r2) * 256 / (ro - r2));
+        }
+}
+/* a ring, its edge smoothed, of width w */
+__attribute__((unused)) static void fx_ring(int32_t cx, int32_t cy, int32_t r, int32_t w, uint16_t c, int32_t a)
+{
+    int32_t x, y, ro = r + w + 1;
+    if (r < 1 || !fx_rows(cy - ro, cy + ro))
+        return;
+    for (y = cy - ro; y <= cy + ro; y++)
+        for (x = cx - ro; x <= cx + ro; x++) {
+            int32_t d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy), d = (int32_t)fm_sqrtf((float)d2), e;
+            e = d < r ? r - d : d > r + w ? d - r - w : 0;
+            if (e < 2)
+                fx_add(x, y, c, e ? a / 3 : a);
+        }
+}
+__attribute__((unused)) static void fx_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c, int32_t a)   /* a line of light */
+{
+    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
+    int32_t dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1, err = dx + dy, guard = 1200;
+    if (!fx_rows(y0 < y1 ? y0 : y1, y0 < y1 ? y1 : y0))
+        return;
+    while (guard--) {
+        int32_t e2 = 2 * err;
+        fx_add(x0, y0, c, a);
+        if (x0 == x1 && y0 == y1)
+            break;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+__attribute__((unused)) static void fx_vgrad(int32_t y0, int32_t y1, uint16_t c0, uint16_t c1)     /* rows y0 .. y1-1, c0 fading to c1 */
+{
+    int32_t y;
+    for (y = y0; y < y1; y++)
+        if (fx_rows(y, y))
+            cv_rect(0, y, 240, 1, fx_mix(c0, c1, (y - y0) * 256 / (y1 - y0 > 0 ? y1 - y0 : 1)));
+}
+static inline uint16_t fx_rgb(const uint8_t *c, float b)                  /* a colour at brightness b */
+{
+    int32_t v = (int32_t)(fm_clampf(b, 0.0f, 1.0f) * 256.0f);
+    return RGB((c[0] * v) >> 8, (c[1] * v) >> 8, (c[2] * v) >> 8);
+}
+
+/* PERFORM: the black sun. A dark plain of ridges (the sound drawn across, as it was, coming at you two a beat: the
+ * rumble swells them, each track's hit throws up a peak at its own place), and over the horizon an eclipse whose
+ * corona breathes with the kick. A kick strobes the ridges white; a roll strobes them; a riser burns the corona up;
+ * a tape stop stalls the plain */
+#define HOR 44                                 /* the horizon's row */
 static void draw_pit(uint32_t now)
 {
-    uint32_t k, i;
-    float kick = dsp_viz.kick, rum = fm_minf(dsp_viz.rumble * 2.5f, 1.0f), strobe = 1.0f;
-    int32_t cx = 120, cy = 50, shake = (int32_t)(rum * 3.0f * fm_sin_turns((float)now * 0.031f));
-    if (dsp_viz.roll)                          /* a roll strobes */
-        strobe = ((now / (uint32_t)(dsp_viz.roll >= 16u ? 40u : 80u)) & 1u) ? 1.0f : 0.3f;
-    cy += shake;
-    for (k = 0; k < 9u; k++) {                 /* the floor and the ceiling, running to the dark */
-        int32_t x = cx + ((int32_t)k - 4) * 70;
-        cv_line(cx, cy, x, SC_H - 1, neon(0, 0.10f + 0.05f * kick));
-        cv_line(cx, cy, x, 0, neon(1, 0.05f));
+    const uint8_t *c0 = STYLE_RGB[dn_song.style % NSTYLE][0], *c1 = STYLE_RGB[dn_song.style % NSTYLE][1];
+    static float kick, rum, strobe, riser;     /* (taken once a frame, on its first strip: both strips the same picture) */
+    uint32_t j;
+    int32_t x, sunr;
+    if (cv_oy == 0) {
+        uint32_t age = now - sc.ring_at[(sc.ring_n - 1u) & 7u];
+        kick = dsp_viz.kick;
+        rum = fm_minf(dsp_viz.rumble * 3.0f, 1.0f);
+        riser = dsp_viz.riser;
+        strobe = sc.ring_n && age < 70u && dsp_ctl.play ? 1.0f - (float)age * (1.0f / 70.0f) : 0.0f;
+        if (dsp_viz.roll)
+            strobe = fm_maxf(strobe, ((now / (uint32_t)(dsp_viz.roll >= 16u ? 40u : 80u)) & 1u) ? 0.8f : 0.0f);
     }
-    for (k = 0; k < 7u; k++) {                 /* the corridor's frames, coming at you */
-        float z = (float)k / 7.0f + sc.zt, s;
-        z -= (float)(int32_t)z;
-        s = 0.04f + z * z * 1.5f;
-        frame_rect(cx, cy, s, neon(k & 1u, (0.05f + 0.25f * z) * strobe));
-    }
-    for (k = 0; k < 8u; k++) {                 /* the kicks' frames of light */
-        uint32_t age = now - sc.ring_at[k];
-        float a;
-        if (!sc.ring_at[k] || age > 1100u)
+    sunr = 19 + (int32_t)(riser * 8.0f);
+    fx_vgrad(0, HOR, RGB(0, 0, 0), fx_rgb(c0, 0.10f + 0.08f * rum + 0.06f * strobe));   /* the sky, lit at its foot */
+    fx_glow(120, HOR - 8, sunr + 26 + (int32_t)(kick * 14.0f + riser * 30.0f), fx_rgb(c0, 1.0f),
+            (int32_t)(70.0f + 120.0f * kick + 60.0f * riser + 40.0f * rum));         /* the corona */
+    fx_glow(120, HOR - 8, sunr + 7, fx_rgb(c1, 1.0f), (int32_t)(120.0f + 120.0f * kick));
+    fx_disc(120, HOR - 8, sunr, RGB(0, 0, 0));                                                 /* the black sun */
+    if (fx_rows(HOR, HOR))
+        cv_rect(0, HOR, 240, SC_H - HOR, RGB(0, 0, 0));
+    for (j = 0; j < 16u; j++) {                /* the ridges, far to near: each hides what is behind it */
+        const int8_t *r = sc.rid[(sc.rid_n - 1u - j) & 15u];   /* (j 0: the newest, the farthest) */
+        float d = ((float)j + sc.rz) * (1.0f / 16.0f), sx = 0.3f + 0.7f * d * d, amp = 5.0f + 44.0f * d;
+        float b = fm_minf(d * 3.0f, 1.0f) * (0.18f + 0.82f * d * d);
+        int32_t base = HOR + (int32_t)(d * d * 86.0f), prev = base;
+        uint16_t lc = fx_mix(fx_rgb(c0, b), RGB(255, 255, 255), (int32_t)(strobe * 220.0f * d));
+        if (base - 50 > SC_H || !fx_rows(base - 52, base + 1))
             continue;
-        a = (float)age * (1.0f / 1100.0f);
-        frame_rect(cx, cy, 0.05f + a * a * 1.4f, mix_col(C_WHITE, neon(0, 1.0f), a));
-        if (a > 0.1f)
-            frame_rect(cx, cy, 0.05f + a * a * 1.4f + 0.02f, neon(1, (1.0f - a) * (1.0f - a) * 0.7f * strobe));
-    }
-    for (k = 0; k < NTRK; k++) {               /* the lasers: from the ceiling, a track each, as it hits */
-        uint32_t age = now - sc.flash_at[k];
-        float f = age < 350u ? 1.0f - (float)age * (1.0f / 350.0f) : 0.0f;
-        float on = (dsp_ctl.solo ? (dsp_ctl.solo >> k & 1u) : !(dsp_viz.auto_mute >> k & 1u) && !(dn_song.mute >> k & 1u))
-                       ? 1.0f : 0.0f;
-        float sw = fm_sin_turns(sc.rot * 3.0f + (float)k * 0.125f);
-        int32_t x0 = 30 + (int32_t)k * 25, x1 = cx + (int32_t)(sw * 150.0f);
-        if (k == T_KICK || f * on < 0.05f)
-            continue;
-        cv_line(x0, 0, x1, SC_H - 1, tcol(k, f * on * strobe));
-        if (f > 0.6f)
-            cv_line(x0 + 1, 0, x1 + 1, SC_H - 1, tcol(k, (f - 0.6f) * 2.0f * on));
-    }
-    {                                          /* the heart: the kick, at the vanishing point */
-        int32_t r = 2 + (int32_t)(kick * 9.0f);
-        cv_rect(cx - r, cy - r, 2 * r + 1, 2 * r + 1, kick > 0.6f ? C_WHITE : neon(0, 0.3f + kick));
-    }
-    for (i = 1; i < 120u; i++) {               /* the seismograph: the rumble, along the floor */
-        float v0 = sc.rum_h[(sc.pump_w + i - 1u) % 120u], v1 = sc.rum_h[(sc.pump_w + i) % 120u];
-        int32_t y0 = 110 + (int32_t)(v0 * 9.0f * (((i - 1u) & 1u) ? 1.0f : -1.0f));
-        int32_t y1 = 110 + (int32_t)(v1 * 9.0f * ((i & 1u) ? 1.0f : -1.0f));
-        cv_line((int32_t)(i - 1u) * 2, y0, (int32_t)i * 2, y1, mix_col(neon(0, 0.5f), C_WHITE, v1 * 0.6f));
-    }
-    if (dsp_viz.riser > 0.02f)                 /* a riser: light pulled into the middle */
-        for (i = 0; i < 40u; i++) {
-            float a = (float)i / 40.0f + sc.rot * 4.0f, r = 30.0f + 110.0f * (1.0f - dsp_viz.riser) * (float)((i * 37u) % 11u) / 10.0f;
-            cv_line(cx + (int32_t)(cos_turns(a) * r), cy + (int32_t)(fm_sin_turns(a) * r * 0.5f),
-                    cx + (int32_t)(cos_turns(a) * r * 0.8f), cy + (int32_t)(fm_sin_turns(a) * r * 0.4f),
-                    mix_col(C_BLACK, C_WHITE, dsp_viz.riser));
+        for (x = 0; x < 240; x++) {
+            float xs = 120.0f + ((float)x - 120.0f) / sx, h = 0.0f;
+            int32_t top;
+            if (xs >= 0.0f && xs < 239.0f) {
+                float f = xs * 0.25f;
+                int32_t k = (int32_t)f;
+                h = ((float)r[k] + ((float)r[k + 1] - (float)r[k]) * (f - (float)k)) * (1.0f / 127.0f);
+            }
+            top = base - (int32_t)(h * amp);
+            if (top < base)
+                cv_rect(x, top + 1, 1, base - top, RGB(0, 0, 0));
+            if (prev != top) {                 /* (steep: joined up, so the line stays whole) */
+                int32_t y0 = prev < top ? prev : top, y1 = prev < top ? top : prev;
+                cv_rect(x, y0, 1, y1 - y0, lc);
+            }
+            cv_pset(x, top, lc);
+            prev = top;
         }
+    }
+    {                                          /* a thin haze over the horizon, where the plain meets the sky */
+        int32_t y;
+        for (y = HOR - 2; y < HOR + 6; y++)
+            if (fx_rows(y, y))
+                for (x = 0; x < 240; x += 1)
+                    fx_add(x, y, fx_rgb(c0, 1.0f), 22 - (y > HOR ? (y - HOR) * 3 : (HOR - y) * 6));
+    }
 }
 
 /* STEP: the whole song: eight rows of sixteen, its playheads, the held step */
@@ -1575,7 +1727,10 @@ void app_frame(void)
         ui.redraw_page = 0;
         draw_page();
     }
-    draw_scene(++ui.frame & 1u ? 0u : 1u);
+    if (++ui.frame & 1u) {                     /* the scene: both strips together, 30 a second (one picture, never two halves) */
+        draw_scene(0u);
+        draw_scene(1u);
+    }
 }
 
 #ifdef PLAT_HOST

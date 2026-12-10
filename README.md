@@ -18,8 +18,8 @@ everything you need to play a whole set of rumbling, hypnotic, industrial and ac
 - **Effects:** the kick's sidechain pump, a tempo-synced dub delay, a big dark reverb, drive, crush, width.
 - **Two LFOs** synced to the bars (1/16 .. 16 bars), on 15 targets.
 - **40 presets** (ten a style), an INIT song to write your own, 16 user slots. MIDI clock out, and in.
-- **A dark screen:** the pit, a warehouse corridor that runs at you with the tempo, frames of light on every kick,
-  lasers as the tracks hit, the rumble drawn along the floor like a seismograph; the pattern grid, piano rolls,
+- **A dark screen:** the black sun, a plain of ridges drawn by the sound coming at you under an eclipse, strobed by the kick,
+  each track throwing up its own peak; the pattern grid, piano rolls,
   meters, LFO waves, echoes, the pump, the arrangement and the set.
 
 See the [manual](docs/MANUAL.md). Building and installing: the same as for any fm1-base app (`tools/build.py hades`).

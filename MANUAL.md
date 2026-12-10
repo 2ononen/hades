@@ -118,10 +118,10 @@ in play the selected track.
 ## The screen
 
 The colours are the style's: RUMBLE blood red and steel, HYPNOTIC ice blue and violet, INDUSTRIAL molten amber and
-white heat, ACID acid green and yellow. PERFORM is the pit: a warehouse corridor running at you with the tempo; every
-kick sends a frame of light out of the dark and pulses the heart at its far end; the tracks' lasers sweep down from
-the ceiling as they hit; the rumble shakes the room and writes itself along the floor like a seismograph; a roll
-strobes, a riser pulls the light into the middle, a tape stop stalls it all. STEP shows all eight tracks' patterns
+white heat, ACID acid green and yellow. PERFORM is the black sun: a dark plain of ridges,
+the sound drawn across it as it was and coming at you two a beat (the rumble swells them, and each track's hit throws
+up a peak at its own place), with an eclipse over the horizon whose corona breathes with the kick. A kick strobes the
+ridges white, a roll strobes them, a riser burns the corona up, a tape stop stalls the plain. STEP shows all eight tracks' patterns
 with their playheads; SOUND the selected track's notes as a piano roll; MIX the meters; LFO its wave; DELAY the
 echoes; REVERB its rings; PUMP the sidechain's gain; OUT the DJ filter; SONG, ARRANGE and SET the arrangement and the
 songs coming.
